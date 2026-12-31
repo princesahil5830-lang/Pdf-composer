@@ -1,9 +1,11 @@
+
 name: Build PDF Composer APK
 
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -22,10 +24,27 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android SDK packages
+      - name: Prepare Android SDK
+        shell: bash
         run: |
-          sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
-          yes | sdkmanager --licenses
+          set -e
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)"
+          fi
+
+          if [ ! -x "$SDKMANAGER" ]; then
+            echo "Android SDK manager was not found."
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --licenses || true
+          "$SDKMANAGER" --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -34,6 +53,7 @@ jobs:
         shell: bash
         run: |
           set -e
+
           mkdir -p app/src/main/java/com/prisha/pdfcomposer
           mkdir -p app/src/main/assets
 
@@ -71,15 +91,17 @@ jobs:
           plugins {
               id 'com.android.application'
           }
+
           android {
               namespace 'com.prisha.pdfcomposer'
               compileSdk 35
+
               defaultConfig {
                   applicationId 'com.prisha.pdfcomposer'
                   minSdk 23
                   targetSdk 35
-                  versionCode 2
-                  versionName '1.1'
+                  versionCode 3
+                  versionName '1.2'
               }
           }
           EOF
@@ -115,18 +137,17 @@ jobs:
           import android.webkit.WebView;
           import android.webkit.WebSettings;
           import android.webkit.ValueCallback;
-          import android.webkit.WebResourceRequest;
-          import android.webkit.WebViewClient;
           import android.graphics.Color;
 
           public class MainActivity extends Activity {
               private WebView webView;
               private ValueCallback<Uri[]> uploadCallback;
-              private static final int FILE_CHOOSER_REQUEST = 1001;
+              private static final int FILE_REQUEST = 1001;
 
               @Override
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
+
                   getWindow().setStatusBarColor(Color.rgb(91, 76, 220));
                   getWindow().setNavigationBarColor(Color.rgb(24, 25, 40));
 
@@ -136,34 +157,27 @@ jobs:
                   settings.setDomStorageEnabled(true);
                   settings.setAllowFileAccess(true);
                   settings.setAllowContentAccess(true);
-                  settings.setBuiltInZoomControls(false);
-                  settings.setSupportZoom(false);
-
-                  webView.setWebViewClient(new WebViewClient() {
-                      @Override
-                      public boolean shouldOverrideUrlLoading(
-                              WebView view, WebResourceRequest request) {
-                          return false;
-                      }
-                  });
 
                   webView.setWebChromeClient(new WebChromeClient() {
                       @Override
                       public boolean onShowFileChooser(
                               WebView view,
-                              ValueCallback<Uri[]> filePathCallback,
-                              FileChooserParams fileChooserParams) {
+                              ValueCallback<Uri[]> callback,
+                              FileChooserParams params) {
                           if (uploadCallback != null) {
                               uploadCallback.onReceiveValue(null);
                           }
-                          uploadCallback = filePathCallback;
-                          Intent intent = fileChooserParams.createIntent();
+
+                          uploadCallback = callback;
+
                           try {
-                              startActivityForResult(intent, FILE_CHOOSER_REQUEST);
+                              startActivityForResult(
+                                  params.createIntent(), FILE_REQUEST);
                           } catch (Exception e) {
                               uploadCallback = null;
                               return false;
                           }
+
                           return true;
                       }
                   });
@@ -176,13 +190,15 @@ jobs:
               protected void onActivityResult(
                       int requestCode, int resultCode, Intent data) {
                   super.onActivityResult(requestCode, resultCode, data);
-                  if (requestCode == FILE_CHOOSER_REQUEST
-                          && uploadCallback != null) {
+
+                  if (requestCode == FILE_REQUEST && uploadCallback != null) {
                       Uri[] results = null;
+
                       if (resultCode == RESULT_OK && data != null) {
                           if (data.getClipData() != null) {
                               int count = data.getClipData().getItemCount();
                               results = new Uri[count];
+
                               for (int i = 0; i < count; i++) {
                                   results[i] =
                                       data.getClipData().getItemAt(i).getUri();
@@ -191,6 +207,7 @@ jobs:
                               results = new Uri[]{data.getData()};
                           }
                       }
+
                       uploadCallback.onReceiveValue(results);
                       uploadCallback = null;
                   }
@@ -207,112 +224,129 @@ jobs:
           }
           EOF
 
-          curl -fLsS https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js -o app/src/main/assets/pdf-lib.min.js
-          curl -fLsS https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js -o app/src/main/assets/pdf.min.js
-          curl -fLsS https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js -o app/src/main/assets/pdf.worker.min.js
+          curl -fLsS \
+            https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js \
+            -o app/src/main/assets/pdf-lib.min.js
 
-          cat > app/src/main/assets/index.html <<'EOF'
+          curl -fLsS \
+            https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js \
+            -o app/src/main/assets/pdf.min.js
+
+          curl -fLsS \
+            https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js \
+            -o app/src/main/assets/pdf.worker.min.js
+
+          cat > app/src/main/assets/index.html <<'HTML'
           <!doctype html>
           <html lang="en">
           <head>
           <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+          <meta name="viewport" content="width=device-width,initial-scale=1">
           <meta name="theme-color" content="#5b4cdc">
           <title>PDF Composer</title>
           <style>
           :root{--bg:#f4f5fb;--card:#fff;--text:#202238;--muted:#72758b;--accent:#5b4cdc;--soft:#eeecff;--line:#e4e6f0}
           body.dark{--bg:#151621;--card:#222431;--text:#f5f5fb;--muted:#b4b6c8;--accent:#a59aff;--soft:#35304f;--line:#393b4d}
           *{box-sizing:border-box}
-          body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui,-apple-system,Arial,sans-serif}
-          header{background:var(--card);border-bottom:1px solid var(--line);padding:15px 17px;position:sticky;top:0;z-index:4}
-          .top{max-width:900px;margin:auto;display:flex;align-items:center;justify-content:space-between;gap:10px}
-          .brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:17px}
-          .logo{background:var(--accent);color:#fff;border-radius:10px;padding:9px;font-size:13px}
-          main{max-width:900px;margin:auto;padding:22px 15px 45px}
-          h1{font-size:29px;margin:12px 0 5px;letter-spacing:-.7px}
-          p{line-height:1.5}.muted{color:var(--muted)}
-          .badge{display:inline-block;background:var(--soft);color:var(--accent);padding:5px 9px;border-radius:20px;font-size:11px;font-weight:800;letter-spacing:.5px}
-          .tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px;margin-top:16px}
-          .tool,.panel{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:15px;min-width:0}
-          .tool .emoji{font-size:24px}.tool h3{margin:9px 0 5px;font-size:15px}
-          .tool p{font-size:12px;color:var(--muted);margin:0 0 12px}
-          button{font:inherit;border:0;border-radius:10px;padding:11px 13px;background:var(--accent);color:white;font-weight:700;cursor:pointer}
+          body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui,Arial,sans-serif}
+          header{background:var(--card);border-bottom:1px solid var(--line);padding:15px;position:sticky;top:0}
+          .top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+          .brand{font-weight:800;font-size:18px}
+          main{max-width:900px;margin:auto;padding:22px 15px 40px}
+          h1{font-size:29px;margin:12px 0}
+          .muted{color:var(--muted);line-height:1.5}
+          .tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}
+          .tool,.panel{background:var(--card);border:1px solid var(--line);border-radius:15px;padding:14px;min-width:0}
+          .emoji{font-size:24px}.tool h3{font-size:15px}
+          .tool p{font-size:12px;color:var(--muted);min-height:32px}
+          button{font:inherit;border:0;border-radius:10px;padding:11px;background:var(--accent);color:white;font-weight:700}
           button.secondary{background:var(--soft);color:var(--accent)}
-          button.ghost{background:var(--bg);color:var(--text);border:1px solid var(--line)}
-          .tool button{width:100%;font-size:13px}
-          .panel{margin-top:18px}.panel h2{font-size:18px;margin:0 0 8px}
-          input[type=file]{width:100%;padding:12px;margin:10px 0;border:1px dashed var(--accent);border-radius:10px;background:var(--bg);color:var(--text)}
-          input[type=number],textarea{max-width:100%;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--text)}
+          .tool button{width:100%;font-size:12px}
+          .panel{margin-top:18px}
+          input[type=file]{width:100%;padding:12px;margin:10px 0;border:1px dashed var(--accent);border-radius:9px;color:var(--text)}
+          input[type=number],textarea{max-width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text)}
           .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
-          .actions button{flex:1;min-width:110px}
-          #status{font-size:13px;color:var(--accent);margin-top:12px;overflow-wrap:anywhere}
-          .preview{margin-top:14px;background:white;border-radius:10px;overflow:auto;text-align:center}
-          canvas{max-width:100%;height:auto}.hidden{display:none!important}
-          .hint{font-size:12px;color:var(--muted)}
-          footer{text-align:center;padding:20px;color:var(--muted);font-size:12px}
-          @media(min-width:650px){.tools{grid-template-columns:repeat(3,minmax(0,1fr))}.tool{padding:18px}}
+          .actions button{flex:1;min-width:100px}
+          #status{color:var(--accent);font-size:13px;overflow-wrap:anywhere;margin-top:12px}
+          .preview{background:white;text-align:center;overflow:auto;margin-top:12px}
+          canvas{max-width:100%;height:auto}
+          .hidden{display:none!important}
+          @media(min-width:650px){.tools{grid-template-columns:repeat(3,minmax(0,1fr))}}
           </style>
           </head>
           <body>
           <header><div class="top">
-          <div class="brand"><span class="logo">PDF</span><span>PDF Composer</span></div>
+          <div class="brand">📄 PDF Composer</div>
           <button class="secondary" id="theme">🌙 Theme</button>
           </div></header>
           <main>
-          <span class="badge">DOCUMENT WORKSPACE</span>
-          <h1>PDF Composer</h1>
-          <p class="muted">View, create and organize your documents. Main tools work offline inside this app.</p>
-          <h2>Tools</h2>
+          <h1>Your PDF workspace</h1>
+          <p class="muted">Open, create and organize PDF files on your device.</p>
+
           <div class="tools">
-          <div class="tool"><div class="emoji">📖</div><h3>PDF Viewer</h3><p>Open a PDF and move between pages.</p><button onclick="choose('view')">Open PDF</button></div>
-          <div class="tool"><div class="emoji">🖼️</div><h3>Image to PDF</h3><p>Make a PDF from multiple photos.</p><button onclick="choose('images')">Choose images</button></div>
-          <div class="tool"><div class="emoji">🔗</div><h3>Merge PDFs</h3><p>Combine multiple PDFs into one.</p><button onclick="choose('merge')">Merge PDFs</button></div>
-          <div class="tool"><div class="emoji">✂️</div><h3>Split PDF</h3><p>Extract a range of pages.</p><button onclick="choose('split')">Split PDF</button></div>
-          <div class="tool"><div class="emoji">🔄</div><h3>Rotate pages</h3><p>Rotate every page in a PDF.</p><button onclick="choose('rotate')">Rotate PDF</button></div>
-          <div class="tool"><div class="emoji">🗜️</div><h3>Compress PDF</h3><p>Optimize PDF structure; size reduction varies.</p><button onclick="choose('compress')">Compress PDF</button></div>
-          <div class="tool"><div class="emoji">📝</div><h3>Text to PDF</h3><p>Create a simple text document.</p><button onclick="choose('text')">Create PDF</button></div>
+          <div class="tool"><div class="emoji">📖</div><h3>PDF Viewer</h3><p>Open and read PDF pages.</p><button onclick="choose('view')">Open PDF</button></div>
+          <div class="tool"><div class="emoji">🖼️</div><h3>Image to PDF</h3><p>Convert multiple photos into a PDF.</p><button onclick="choose('images')">Choose photos</button></div>
+          <div class="tool"><div class="emoji">🔗</div><h3>Merge PDFs</h3><p>Combine several PDF files.</p><button onclick="choose('merge')">Merge PDFs</button></div>
+          <div class="tool"><div class="emoji">✂️</div><h3>Split PDF</h3><p>Extract a selected page range.</p><button onclick="choose('split')">Split PDF</button></div>
+          <div class="tool"><div class="emoji">🔄</div><h3>Rotate PDF</h3><p>Rotate all pages by 90 degrees.</p><button onclick="choose('rotate')">Rotate PDF</button></div>
+          <div class="tool"><div class="emoji">🗜️</div><h3>Compress PDF</h3><p>Optimize the PDF structure.</p><button onclick="choose('compress')">Compress PDF</button></div>
+          <div class="tool"><div class="emoji">📝</div><h3>Text to PDF</h3><p>Create a PDF from typed text.</p><button onclick="choose('text')">Create PDF</button></div>
           </div>
-          <section class="panel" id="workspace">
+
+          <section class="panel">
           <h2 id="title">Ready to start</h2>
-          <p class="muted" id="desc">Choose any tool above.</p>
-          <input id="files" type="file" accept=".pdf,application/pdf" multiple class="hidden">
+          <p class="muted" id="desc">Choose a tool above.</p>
+          <input id="files" type="file" accept=".pdf,application/pdf" class="hidden">
           <input id="images" type="file" accept="image/*" multiple class="hidden">
-          <div id="options"></div><div class="actions" id="actions"></div>
-          <div id="status" role="status" aria-live="polite"></div>
-          <div class="preview hidden" id="preview"><canvas id="page"></canvas></div>
+          <div id="options"></div>
+          <div class="actions" id="actions"></div>
+          <div id="status" aria-live="polite"></div>
+          <div id="preview" class="preview hidden"><canvas id="page"></canvas></div>
           </section>
           </main>
-          <footer>PDF Composer · Files are processed on this device.</footer>
+
           <script src="pdf-lib.min.js"></script>
           <script src="pdf.min.js"></script>
           <script>
           pdfjsLib.GlobalWorkerOptions.workerSrc='file:///android_asset/pdf.worker.min.js';
           const $=id=>document.getElementById(id);
-          let mode='',pdfDoc=null,pageNo=1;
-          const details={
-            view:['PDF Viewer','Select a PDF to read.'],
-            images:['Image to PDF','Select photos; their chosen order becomes the page order.'],
-            merge:['Merge PDFs','Select two or more PDF files.'],
-            split:['Split PDF','Choose the first and last page to extract.'],
-            rotate:['Rotate PDF','Rotate every page by 90 degrees.'],
-            compress:['Compress PDF','Optimize PDF structure; size reduction varies.'],
-            text:['Text to PDF','Enter text and create a PDF.']
+          let mode='',doc=null,pageNo=1;
+
+          const info={
+            view:['PDF Viewer','Choose a PDF to read.'],
+            images:['Image to PDF','Choose photos to create a document.'],
+            merge:['Merge PDFs','Select at least two PDF files.'],
+            split:['Split PDF','Select the page range to extract.'],
+            rotate:['Rotate PDF','Rotate each page by 90 degrees.'],
+            compress:['Compress PDF','Basic structural optimization. Size reduction varies.'],
+            text:['Text to PDF','Type the content of your document.']
           };
-          function status(t){$('status').textContent=t}
+
+          function status(s){$('status').textContent=s}
+
           $('theme').onclick=()=>{
             document.body.classList.toggle('dark');
-            let d=document.body.classList.contains('dark');
-            $('theme').textContent=d?'☀️ Theme':'🌙 Theme';
-            localStorage.setItem('pc-theme',d?'dark':'light');
+            const dark=document.body.classList.contains('dark');
+            $('theme').textContent=dark?'☀️ Theme':'🌙 Theme';
+            localStorage.setItem('pc-theme',dark?'dark':'light');
           };
+
           if(localStorage.getItem('pc-theme')==='dark'){
             document.body.classList.add('dark');
             $('theme').textContent='☀️ Theme';
           }
+
+          function add(label,fn){
+            const b=document.createElement('button');
+            b.textContent=label;
+            b.onclick=fn;
+            $('actions').appendChild(b);
+          }
+
           function choose(m){
             mode=m;
-            $('title').textContent=details[m][0];
-            $('desc').textContent=details[m][1];
+            $('title').textContent=info[m][0];
+            $('desc').textContent=info[m][1];
             $('options').innerHTML='';
             $('actions').innerHTML='';
             $('status').textContent='';
@@ -321,30 +355,26 @@ jobs:
             $('images').classList.add('hidden');
             $('files').value='';
             $('images').value='';
+
             if(['view','merge','split','rotate','compress'].includes(m)){
               $('files').multiple=m==='merge';
-              $('files').accept='.pdf,application/pdf';
               $('files').classList.remove('hidden');
               $('files').click();
             }
+
             if(m==='images'){
               $('images').classList.remove('hidden');
               $('images').click();
             }
+
             if(m==='text'){
-              $('options').innerHTML='<textarea id="textInput" rows="6" style="width:100%" placeholder="Write your document here"></textarea>';
+              $('options').innerHTML='<textarea id="textInput" rows="6" style="width:100%" placeholder="Type your document"></textarea>';
               add('Create PDF',makeText);
             }
           }
-          function add(label,fn,cls=''){
-            let b=document.createElement('button');
-            b.textContent=label;
-            if(cls)b.className=cls;
-            b.onclick=fn;
-            $('actions').appendChild(b);
-          }
+
           $('files').onchange=async e=>{
-            let fs=[...e.target.files];
+            const fs=Array.from(e.target.files||[]);
             if(!fs.length)return;
             try{
               if(mode==='view')await view(fs[0]);
@@ -354,128 +384,134 @@ jobs:
               if(mode==='compress')await compress(fs[0]);
             }catch(err){
               console.error(err);
-              status('Could not process this PDF. It may be password-protected or damaged.');
+              status('Unable to process this PDF. It may be damaged or password-protected.');
             }
           };
+
           $('images').onchange=async e=>{
-            let fs=[...e.target.files];
+            const fs=Array.from(e.target.files||[]);
             if(!fs.length)return;
             try{await imagePDF(fs)}
-            catch(err){console.error(err);status('Could not create PDF from these images.')}
+            catch(err){console.error(err);status('Unable to convert these images.')}
           };
+
           async function view(file){
-            let data=await file.arrayBuffer();
-            pdfDoc=await pdfjsLib.getDocument({data}).promise;
+            doc=await pdfjsLib.getDocument({data:await file.arrayBuffer()}).promise;
             pageNo=1;
             $('preview').classList.remove('hidden');
-            await drawPage();
             $('actions').innerHTML='';
-            add('← Previous',async()=>{
-              if(pageNo>1)pageNo--;
-              await drawPage();
-            },'secondary');
-            add('Next →',async()=>{
-              if(pageNo<pdfDoc.numPages)pageNo++;
-              await drawPage();
-            },'secondary');
+            add('← Previous',async()=>{if(pageNo>1)pageNo--;await drawPage()});
+            add('Next →',async()=>{if(pageNo<doc.numPages)pageNo++;await drawPage()});
+            await drawPage();
           }
+
           async function drawPage(){
-            let p=await pdfDoc.getPage(pageNo);
-            let v=p.getViewport({scale:1.15});
-            let c=$('page');
+            const p=await doc.getPage(pageNo);
+            const v=p.getViewport({scale:1.2});
+            const c=$('page');
             c.width=v.width;c.height=v.height;
             await p.render({canvasContext:c.getContext('2d'),viewport:v}).promise;
-            status('Page '+pageNo+' of '+pdfDoc.numPages);
+            status('Page '+pageNo+' of '+doc.numPages);
           }
-          function download(bytes,name,type='application/pdf'){
-            let url=URL.createObjectURL(new Blob([bytes],{type}));
-            let a=document.createElement('a');
+
+          function download(bytes,name){
+            const url=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));
+            const a=document.createElement('a');
             a.href=url;a.download=name;
             document.body.appendChild(a);a.click();a.remove();
             setTimeout(()=>URL.revokeObjectURL(url),60000);
           }
+
           async function merge(fs){
-            if(fs.length<2){status('Choose at least two PDFs.');return}
-            let out=await PDFLib.PDFDocument.create();
-            for(let f of fs){
-              let d=await PDFLib.PDFDocument.load(await f.arrayBuffer());
-              let pages=await out.copyPages(d,d.getPageIndices());
+            if(fs.length<2){status('Select at least two PDFs.');return}
+            const out=await PDFLib.PDFDocument.create();
+            for(const f of fs){
+              const d=await PDFLib.PDFDocument.load(await f.arrayBuffer());
+              const pages=await out.copyPages(d,d.getPageIndices());
               pages.forEach(p=>out.addPage(p));
             }
-            download(await out.save({useObjectStreams:true}),'merged.pdf');
-            status('Merged '+fs.length+' PDFs successfully.');
+            download(await out.save(),'merged.pdf');
+            status('Merged '+fs.length+' PDF files.');
           }
+
           async function split(f){
-            let src=await PDFLib.PDFDocument.load(await f.arrayBuffer());
+            const src=await PDFLib.PDFDocument.load(await f.arrayBuffer());
             $('options').innerHTML='Start page <input id="start" type="number" min="1" value="1"> End page <input id="end" type="number" min="1" value="'+src.getPageCount()+'">';
             add('Extract pages',async()=>{
-              let a=+$('start').value,b=+$('end').value;
+              const a=+$('start').value,b=+$('end').value;
               if(a<1||b<a||b>src.getPageCount()){
                 status('Enter a valid page range.');return;
               }
-              let out=await PDFLib.PDFDocument.create();
-              let pages=await out.copyPages(src,Array.from({length:b-a+1},(_,i)=>a-1+i));
+              const out=await PDFLib.PDFDocument.create();
+              const pages=await out.copyPages(src,Array.from({length:b-a+1},(_,i)=>a-1+i));
               pages.forEach(p=>out.addPage(p));
               download(await out.save(),'split-pages.pdf');
-              status('Extracted pages '+a+'–'+b+'.');
+              status('Selected pages extracted.');
             });
           }
+
           async function rotate(f){
-            let d=await PDFLib.PDFDocument.load(await f.arrayBuffer());
+            const d=await PDFLib.PDFDocument.load(await f.arrayBuffer());
             d.getPages().forEach(p=>p.setRotation(PDFLib.degrees((p.getRotation().angle+90)%360)));
-            download(await d.save({useObjectStreams:true}),'rotated.pdf');
-            status('Rotated every page by 90 degrees.');
+            download(await d.save(),'rotated.pdf');
+            status('Rotated all pages.');
           }
+
           async function compress(f){
-            let d=await PDFLib.PDFDocument.load(await f.arrayBuffer());
-            let b=await d.save({useObjectStreams:true});
+            const d=await PDFLib.PDFDocument.load(await f.arrayBuffer());
+            const b=await d.save({useObjectStreams:true});
             download(b,'compressed.pdf');
-            status('Original: '+Math.ceil(f.size/1024)+' KB. Result: '+Math.ceil(b.length/1024)+' KB. Embedded photos are not recompressed, so the file may not shrink much.');
+            status('Original: '+Math.ceil(f.size/1024)+' KB; result: '+Math.ceil(b.length/1024)+' KB. Image data is not recompressed.');
           }
+
           async function imagePDF(fs){
-            let d=await PDFLib.PDFDocument.create();
-            for(let f of fs){
+            const d=await PDFLib.PDFDocument.create();
+            for(const f of fs){
               if(!f.type.startsWith('image/'))continue;
-              let bytes=await f.arrayBuffer(),img;
-              if(/jpe?g/i.test(f.type))img=await d.embedJpg(bytes);
-              else if(f.type==='image/png')img=await d.embedPng(bytes);
-              else{
-                let bmp=await createImageBitmap(f);
-                let c=document.createElement('canvas');
-                c.width=bmp.width;c.height=bmp.height;
-                c.getContext('2d').drawImage(bmp,0,0);
-                let blob=await new Promise(r=>c.toBlob(r,'image/jpeg',.88));
+              const bytes=await f.arrayBuffer();
+              let img;
+              if(/jpe?g/i.test(f.type)){
+                img=await d.embedJpg(bytes);
+              }else if(f.type==='image/png'){
+                img=await d.embedPng(bytes);
+              }else{
+                const bitmap=await createImageBitmap(f);
+                const c=document.createElement('canvas');
+                c.width=bitmap.width;c.height=bitmap.height;
+                c.getContext('2d').drawImage(bitmap,0,0);
+                const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',0.85));
                 img=await d.embedJpg(await blob.arrayBuffer());
               }
-              let page=d.addPage([img.width,img.height]);
+              const page=d.addPage([img.width,img.height]);
               page.drawImage(img,{x:0,y:0,width:img.width,height:img.height});
             }
             download(await d.save(),'images.pdf');
-            status('Created PDF from selected images.');
+            status('Created PDF from photos.');
           }
+
           async function makeText(){
-            let t=$('textInput').value.trim();
-            if(!t){status('Enter some text first.');return}
-            let d=await PDFLib.PDFDocument.create();
-            let font=await d.embedFont(PDFLib.StandardFonts.Helvetica);
-            let p=d.addPage(),y=p.getHeight()-45;
-            for(let line of t.split('\n')){
-              if(y<45){p=d.addPage();y=p.getHeight()-45}
-              p.drawText(line.slice(0,120),{x:45,y,size:12,font});
+            const text=$('textInput').value.trim();
+            if(!text){status('Enter some text first.');return}
+            const d=await PDFLib.PDFDocument.create();
+            const font=await d.embedFont(PDFLib.StandardFonts.Helvetica);
+            let page=d.addPage(),y=page.getHeight()-45;
+            for(const line of text.split('\n')){
+              if(y<45){page=d.addPage();y=page.getHeight()-45}
+              page.drawText(line.slice(0,120),{x:45,y,size:12,font});
               y-=18;
             }
             download(await d.save(),'document.pdf');
-            status('Created text PDF.');
+            status('Created document.pdf');
           }
           </script>
           </body>
           </html>
-          EOF
+          HTML
 
-      - name: Build debug APK
+      - name: Build APK
         run: gradle --no-daemon assembleDebug
 
-      - name: Upload APK artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: PDF-Composer-APK
