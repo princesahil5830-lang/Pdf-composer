@@ -1,0 +1,171 @@
+
+name: Build PDF Composer APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Create Android project
+        shell: bash
+        run: |
+          mkdir -p app/src/main/java/com/prisha/pdfcomposer
+          mkdir -p app/src/main/assets
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "PDF Composer"
+          include(":app")
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.prisha.pdfcomposer'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.prisha.pdfcomposer'
+                  minSdk 23
+                  targetSdk 28
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar"
+                  android:label="PDF Composer"
+                  android:usesCleartextTraffic="false">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/prisha/pdfcomposer/MainActivity.java <<'EOF'
+          package com.prisha.pdfcomposer;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.WebView;
+          import android.webkit.WebSettings;
+          import android.graphics.Color;
+
+          public class MainActivity extends Activity {
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  getWindow().setStatusBarColor(Color.rgb(101, 88, 232));
+                  getWindow().setNavigationBarColor(Color.rgb(101, 88, 232));
+
+                  WebView web = new WebView(this);
+                  WebSettings settings = web.getSettings();
+                  settings.setJavaScriptEnabled(true);
+                  settings.setAllowFileAccess(true);
+                  web.setBackgroundColor(Color.WHITE);
+                  setContentView(web);
+                  web.loadUrl("file:///android_asset/index.html");
+              }
+          }
+          EOF
+
+          cat > app/src/main/assets/index.html <<'EOF'
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+          <meta charset="UTF-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1">
+          <title>PDF Composer</title>
+          <style>
+          body{font-family:Arial;background:#f5f6fb;color:#22243a;margin:0;padding:24px}
+          h1{color:#6558e8}
+          .card{background:white;padding:18px;margin:14px 0;border-radius:16px}
+          button{background:#6558e8;color:white;border:0;padding:12px;border-radius:10px}
+          </style>
+          </head>
+          <body>
+          <h1>PDF Composer</h1>
+          <p>Your PDF workspace</p>
+          <div class="card">
+          <h3>📄 PDF Viewer</h3>
+          <p>Open and read PDF documents.</p>
+          <input id="pdf" type="file" accept="application/pdf">
+          <p id="status">Choose a PDF to get started.</p>
+          </div>
+          <div class="card">
+          <h3>🖼️ Image to PDF</h3>
+          <p>Image-to-PDF tools will be added next.</p>
+          </div>
+          <div class="card">
+          <h3>✂️ PDF Tools</h3>
+          <p>Merge, split, rotate and compress tools are planned.</p>
+          </div>
+          <script>
+          document.getElementById('pdf').addEventListener('change',function(){
+            document.getElementById('status').textContent =
+              this.files.length ? 'Selected: '+this.files[0].name+
+              '. Full PDF viewing will be added next.' : 'No file selected.';
+          });
+          </script>
+          </body>
+          </html>
+          EOF
+
+      - name: Build APK
+        run: gradle --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: PDF-Composer-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
